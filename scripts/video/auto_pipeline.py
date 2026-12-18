@@ -24,6 +24,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -129,6 +130,37 @@ def digest(path: str) -> str:
         return ""
 
 
+def links_digest() -> str:
+    """links.json の中身のハッシュ。生成時刻 (generatedAt) は毎回変わるので除く."""
+    try:
+        with open(LINKS_JSON, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    doc.pop("generatedAt", None)
+    return hashlib.sha1(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+
+
+def unpublished_ids() -> list[str]:
+    """youtube_ids.json に ID があるのに links.json (サイト) に出ていない試合.
+
+    書き出しが一度失敗しても、ここに残っている限り次回の実行でやり直す
+    (2026-11-19 に 10/25 がキー重複で書き出しに失敗し、youtube_ids.json は
+    変わらないので 1 か月放置された)."""
+    try:
+        with open(IDS_JSON, encoding="utf-8") as f:
+            ids = {k: v for k, v in json.load(f).items()
+                   if not k.startswith("_") and isinstance(v, str) and v.strip()}
+    except (OSError, ValueError):
+        return []
+    try:
+        with open(LINKS_JSON, encoding="utf-8") as f:
+            shown = {(g["uid"], g["youtubeId"]) for g in json.load(f)["games"]}
+    except (OSError, ValueError, KeyError):
+        shown = set()
+    return sorted(uid for uid, vid in ids.items() if (uid, vid) not in shown)
+
+
 def step(title: str, cmd: list, cwd: str = REPO) -> int:
     print(f"\n━━━ {title} ━━━\n$ {' '.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=cwd).returncode
@@ -207,13 +239,17 @@ def run_steps(args, summary: list[str]) -> None:
 
     if args.dry_run:
         print("\n(dry-run: サイト反映はしません)")
-    elif digest(IDS_JSON) == ids_before:
+    elif digest(IDS_JSON) == ids_before and not unpublished_ids():
         summary.append("サイト反映: 新しい動画なし")
     else:
-        links_before = digest(LINKS_JSON)
-        step("4/4 サイト反映", [py, os.path.join(HERE, "export_video_links.py")])
-        if digest(LINKS_JSON) == links_before:
-            summary.append("サイト反映: links.json に変化なし")
+        links_before = links_digest()
+        rc = step("4/4 サイト反映", [py, os.path.join(HERE, "export_video_links.py")])
+        left = unpublished_ids()
+        if rc != 0:
+            summary.append("サイト反映: ⚠ links.json の書き出しに失敗 (ログ参照・次回も再試行)")
+        elif links_digest() == links_before:
+            summary.append("サイト反映: links.json に変化なし"
+                           + (f" ⚠ 未反映 {', '.join(left)}" if left else ""))
         elif args.no_deploy:
             summary.append("サイト反映: links.json 更新済み・デプロイは保留 (--no-deploy)")
         else:

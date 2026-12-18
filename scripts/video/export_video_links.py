@@ -35,6 +35,8 @@ DB_PATH = os.environ.get(
 MANIFEST_DIR = os.environ.get(
     "VIDEO_UPLOAD_DIR", os.path.expanduser("~/.diamondlab/upload"))
 IDS_PATH = os.path.join(HERE, "youtube_ids.json")
+# 偶然のキー一致はリンクを外して続行する。これを超えたら異常として止める
+MAX_AMBIGUOUS = 5
 OUT_PATH = os.path.join(REPO, "data", "videos", "links.json")
 
 # チームコード → 表示名 (tokyo-baseball/trackman_qa.py と同じ対応)
@@ -199,11 +201,21 @@ def main() -> int:
         print(f"  ⏭ {s}")
 
     if collisions:
-        print(f"\n✗ キーが重複しました ({len(collisions)}件)。"
-              f"このままでは誤った動画に飛びます:")
+        # 鍵 (日付・投手・コース等) が偶然ミリ単位で一致した別の球は見分けられない。
+        # どちらかの動画に飛ばすと半分の確率で誤りになるので、両方ともリンクを出さない。
+        # ただし多数なら取り込みの二重登録などを疑い、従来どおり止める。
+        n_keys = len(pitches) + len(batted)
+        print(f"\n⚠ キーが重複しました ({len(collisions)}件)。"
+              f"見分けられないので、これらの球には動画リンクを出しません:")
         for c in collisions[:10]:
             print(f"    {c}")
-        return 1
+        if len(collisions) > MAX_AMBIGUOUS or len(collisions) > n_keys * 0.01:
+            print(f"\n✗ 重複が多すぎます (上限 {MAX_AMBIGUOUS}件・全体の1%)。"
+                  f"二重取り込みなどを確認してください")
+            return 1
+        for c in collisions:
+            name, k = c.split(": ", 1)
+            (pitches if name.startswith("球") else batted).pop(k, None)
 
     if not games_out:
         print("\n出力できる試合がありません。"
